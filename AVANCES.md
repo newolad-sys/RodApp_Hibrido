@@ -6,11 +6,23 @@ reiniciar el equipo o cambiar de máquina.
 - **Ubicación:** `C:\Users\EQUIPO\Documents\Ucompensar\7mo Semestre\Desarrollo apps hibridas\RodApp_Hibrido`
 - **Stack:** Ionic 8 (standalone) + Angular 18 (standalone, sin NgModules) + Capacitor 6 + Supabase (backend único). Estado con signals.
 - **Repositorio:** `https://github.com/newolad-sys/RodApp_Hibrido` — rama de trabajo **`Oscar`**.
-- **Última actualización:** 2026-11-16
+- **Última actualización:** 2026-12-13
+- **Guía técnica:** [`CLAUDE.md`](CLAUDE.md) (arquitectura, comandos, convenciones).
 
 ---
 
-## 0. Resumen de la jornada 2026-11-16
+## 0. Resumen de la jornada 2026-12-13
+
+| Tema | Resultado |
+|---|---|
+| Repositorio oficial | ✅ Se sigue en `newolad-sys/RodApp_Hibrido`. El repo `newolad/RodApp_Hibrido` queda como histórico (ver §1) |
+| Pendientes del 2026-11-17 | ✅ Commit `444d202` en `Oscar`: README (APK 5.5/5.6), AVANCES §2.6 y Gradle 8.9 |
+| Arranque de la app | ✅ Carga aunque Supabase falle o no responda; el perfil se pide una vez; los guards ya no repiten la espera (§2.8) |
+| Pruebas | ✅ 18 pruebas en verde (13 nuevas de `AuthService`) |
+| Documentación | ✅ `CLAUDE.md` nuevo; `CONTRIBUTING.md` y este archivo al día |
+| Rama | `arranque-y-documentacion` (desde `Oscar`), pendiente de PR contra `Oscar` |
+
+## 0.1 Resumen de la jornada 2026-11-16
 
 | Tema | Resultado |
 |---|---|
@@ -34,6 +46,12 @@ reiniciar el equipo o cambiar de máquina.
   como remoto **`original`** (solo lectura). Se dejó de usar el 2026-11-16 por
   el cambio de equipo: la cuenta guardada en Windows (`newolad-sys`) no tiene
   permiso de escritura allí (error 403).
+  - **Decisión del 2026-12-13:** el oficial es `newolad-sys`. Ya se recuperó el
+    control del original; queda pendiente (manual, desde la cuenta `newolad`)
+    quitar colaboradores, poner en su README un aviso que apunte al repo nuevo y
+    archivarlo. Su `main` es de septiembre y tiene una rama
+    `claude/friendly-lamport-x1x275` (2026-12-12) basada en ese `main` viejo:
+    no traer nada de ahí.
 - **Rama de trabajo: `Oscar`.** Contiene todo:
   - `c8a7f12` merge de `Diego` local (mapa MapLibre, vistas Figma, repunte a
     Supabase nuevo, RUNT).
@@ -61,9 +79,12 @@ reiniciar el equipo o cambiar de máquina.
 - Scaffold completo: `package.json`, `angular.json` (salida a `www`),
   `tsconfig*`, `ionic.config.json`, `capacitor.config.ts`, `.gitignore`,
   `.editorconfig`, `.nvmrc` (Node 20), `.browserslistrc`, `.env.example`.
-- **`npm run build` verificado el 2026-11-16.** Solo quedan dos avisos de
+- **`npm run build` verificado el 2026-12-13.** Solo quedan dos avisos de
   presupuesto de SCSS (`map.page.scss` 9 kB y `admin-users.page.scss` 7 kB,
   aviso desde 6 kB, error desde 12 kB). No bloquean.
+- **Pruebas:** `npx ng test --watch=false --browsers=ChromeHeadless` (Jasmine +
+  Karma, necesita Chrome). 18 pruebas: `auth.service.spec.ts` y
+  `auth-error.util.spec.ts`. `npm run lint` aún no funciona (falta ESLint).
 - **`.browserslistrc` subido a Chrome/Android ≥ 67, Firefox ≥ 68, Safari/iOS ≥ 14.**
   `maplibre-gl` 6 usa literales BigInt (`0n`) y con los mínimos anteriores
   (Chrome 61, iOS 13) el build de producción fallaba. `ng serve` no lo detecta.
@@ -165,6 +186,35 @@ de redirección `https://smkhwldylnztluitsciz.supabase.co/auth/v1/callback`.
   y tareas) e `informe/`.
 - `docs/capturas/`: capturas web y Android usadas en el README de la entrega.
 
+### 2.8 Arranque y sesión (2026-12-13)
+Problemas que había en `AuthService.init()` y en los guards:
+- Si `getSession()` lanzaba un error, el `APP_INITIALIZER` fallaba y la app no
+  arrancaba (pantalla en blanco). Sin red y con un token vencido, el SDK
+  reintenta el refresco hasta ~30 s y la app quedaba en blanco todo ese tiempo.
+- El perfil (`users`) se pedía dos o tres veces en paralelo al abrir la app
+  (eventos `SIGNED_IN` e `INITIAL_SESSION` + `getSession()`) y dos veces en el
+  login con correo (evento `SIGNED_IN` + consulta de suspensión).
+- `authGuard`, `guestGuard` y `esperarPerfil()` tenían cada uno su propio
+  `setInterval` de 50 ms con tope de 5 s.
+
+Cambios:
+- `init()` ya no rechaza: captura errores y tiene un tope de 8 s
+  (`INIT_TIMEOUT_MS`). Pasado el tope, arranca sin sesión y `onAuthStateChange`
+  toma el control cuando Supabase responda.
+- `aplicarSesion()` es el único punto que cambia la sesión. `asegurarPerfil()`
+  nunca lanza dos consultas a la vez y reutiliza la carga cuando la misma
+  sesión llega por varios caminos. `loginWithEmail()` reutiliza la carga de
+  `SIGNED_IN` para revisar la suspensión. `TOKEN_REFRESHED` y `SIGNED_IN` sí
+  revalidan el perfil (así se sigue detectando una cuenta suspendida en uso).
+  Si la carga falla, reintenta en el siguiente evento. Una respuesta que llega
+  después de cerrar sesión se descarta.
+- Los guards esperan `esperarInicio()`: una sola promesa, ya resuelta después
+  del arranque.
+- **Verificado:** `auth.service.spec.ts` (13 pruebas; se comprobó que fallan
+  si se quita la deduplicación o la revalidación) y una prueba en Chrome con
+  Supabase inaccesible y una sesión vencida guardada: la v1.0 queda en blanco
+  26 s y la rama nueva muestra el login a los 9 s.
+
 ---
 
 ## 3. Lo que está PENDIENTE
@@ -182,8 +232,18 @@ de redirección `https://smkhwldylnztluitsciz.supabase.co/auth/v1/callback`.
      mismo navegador" (PKCE), y registra en la consola los errores sin traducción.
    Si vuelve a fallar: copiar el error de la consola (F12) y *Supabase > Logs > Auth*.
 2. **PlacApi:** decidir si se compran créditos o se deja `PLACAPI_MODE=mock`.
+3. **Repo original:** quitar colaboradores, poner el aviso y archivarlo (§1).
 
-### 3.2 Para más adelante
+### 3.2 Próximas mejoras (en este orden)
+1. **Seguridad en Supabase:** revisar RLS de cada tabla, las RPC de admin y los
+   avisos del *Security Advisor*.
+2. **ESLint y pruebas:** configurar `@angular-eslint` para que `npm run lint`
+   funcione; pruebas de guards, servicios de datos y páginas clave.
+3. **Estilos:** presupuestos de SCSS (`map.page.scss`, `admin-users.page.scss`)
+   y consistencia visual con Figma.
+
+### 3.3 Para más adelante
+- Quitar la ruta temporal `/mapa-demo` (`app.routes.ts`).
 - **Android:** APK publicada (§2.6). Falta confirmar en el celular el login con Google
   y el enlace de recuperar contraseña (dependen del deep link `com.rodapp.hibrido://`).
 - **iOS:** no generado (`npx cap add ios`, requiere macOS).
@@ -203,7 +263,7 @@ de redirección `https://smkhwldylnztluitsciz.supabase.co/auth/v1/callback`.
 1. Abrir el proyecto en VS Code y verificar la rama: `git branch` → **`Oscar`**.
 2. Traer cambios: `git pull`. Si alguien trabajó en otra rama:
    `git fetch origin` y `git merge origin/<rama>`.
-3. `npm install` (por si llegaron dependencias nuevas).
+3. `npm ci` (por si llegaron dependencias nuevas).
 4. `npm start` en una terminal dedicada → `http://localhost:8100`.
 5. Si cambió algo en `supabase/migrations/`: `npx supabase db push --dry-run`
    y luego `npm run db:push` (o `--include-all` si la CLI lo pide).
@@ -226,4 +286,6 @@ supabase/            # config.toml, migrations/, functions/consulta-runt
 android/             # proyecto nativo Capacitor (Cristian)
 mockups/             # VISTAS.md + exportaciones de Figma
 docs/capturas/       # capturas para el README de la entrega
+CLAUDE.md            # guía técnica del proyecto (también para Claude Code)
+CONTRIBUTING.md      # flujo de trabajo del equipo
 ```
