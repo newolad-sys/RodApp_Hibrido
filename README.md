@@ -9,6 +9,11 @@
 >
 > _Alojado en el OneDrive institucional de Compensar: se abre con una cuenta @ucompensar.edu.co._
 
+> ## 📱 Descargar la app para Android
+> **[⬇ RodApp.apk (v1.0, 6 MB)](https://github.com/newolad-sys/RodApp_Hibrido/releases/download/v1.0/RodApp.apk)**
+> — compatible con **Android 5.1 a 14** (incluido **Android 12**). Pasos de instalación en la
+> [sección 5.6](#56-instalar-la-apk-en-un-celular).
+
 **Aplicación híbrida para la gestión de motocicletas** (garaje, documentos SOAT y
 Tecnomecánica, combustible, mantenimiento, mapa con rutas y clima). Un único código base
 que corre como **web** y como **app Android** gracias a Capacitor.
@@ -82,7 +87,7 @@ Supabase. Frente al planteamiento inicial se logró:
 | **Protección de vistas privadas** | `authGuard`, `guestGuard` y `adminGuard` | `src/app/core/guards/`, `app.routes.ts` |
 | **Logout seguro** | `signOut` de Supabase: elimina la sesión y los tokens del almacenamiento | Pestaña *Perfil* |
 | **CRUD operativo** | Documentos SOAT/RTM: crear, consultar, editar y eliminar. Motos: crear, consultar y eliminar (borra en cascada sus documentos y registros). Altas de combustible y mantenimiento | `src/app/features/shell/document-detail/`, `soat-form/`, `rtm-form/`, `moto-form/`, `moto-detail/` |
-| **Capacitor / Android** | `npx cap sync android` y ejecución nativa | carpeta `android/` |
+| **Capacitor / Android** | `npx cap sync android`, ejecución nativa y **APK instalable** publicada en *Releases* | carpeta `android/`, [RodApp.apk](https://github.com/newolad-sys/RodApp_Hibrido/releases/download/v1.0/RodApp.apk) |
 | **Historial colaborativo** | Commits de los tres integrantes | pestaña *Commits* del repositorio |
 
 ### Seguridad
@@ -207,6 +212,41 @@ El `AndroidManifest.xml` ya incluye:
 
 - el *intent-filter* del deep link `com.rodapp.hibrido://auth` (retorno del login con Google);
 - los permisos de **ubicación** y de **notificaciones**.
+
+**Generar la APK desde la terminal** (Windows / PowerShell, sin abrir Android Studio):
+
+```powershell
+npm run build
+npx cap sync android
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"   # Java 21 de Android Studio
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+cd android
+.\gradlew.bat assembleDebug
+cd ..
+# Resultado: android\app\build\outputs\apk\debug\app-debug.apk
+```
+
+El proyecto usa **Gradle 8.9**, que requiere Java 17 a 22: si el Java del sistema es más
+nuevo, hay que apuntar `JAVA_HOME` al que trae Android Studio, como arriba.
+
+### 5.6 Instalar la APK en un celular
+
+| | |
+|---|---|
+| **Descarga** | [RodApp.apk (v1.0)](https://github.com/newolad-sys/RodApp_Hibrido/releases/download/v1.0/RodApp.apk) — también en la sección *Releases* del repositorio |
+| **Versiones de Android** | 5.1 (API 22) a 14 (API 34), incluida Android 12 (API 31) |
+| **Tipo** | APK de depuración (*debug*), firmada con la clave de desarrollo; no se distribuye por Play Store |
+
+1. Descarga la APK en el celular (o cópiala por cable USB).
+2. Ábrela desde *Archivos* / *Descargas*. Android pedirá **permitir instalar apps de esta
+   fuente**: actívalo.
+3. Si **Play Protect** advierte que la app es desconocida, elige **Instalar de todas formas**.
+4. Al abrir la app, acepta los permisos de **ubicación** (mapa) y **notificaciones**
+   (recordatorios de vencimiento).
+
+> El inicio de sesión con Google solo admite las cuentas registradas como *usuarios de
+> prueba* en Google Cloud (ver [Limitaciones](#7-limitaciones-conocidas-y-trabajo-futuro)).
+> El registro con correo y contraseña funciona para cualquier cuenta.
 
 ---
 

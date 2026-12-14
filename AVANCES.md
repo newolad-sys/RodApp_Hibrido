@@ -141,7 +141,23 @@ de redirección `https://smkhwldylnztluitsciz.supabase.co/auth/v1/callback`.
 - La placa es única **por usuario**: el mismo usuario no puede repetirla, pero
   otra cuenta sí puede registrarla (caso de venta de la moto).
 
-### 2.6 Figma y mockups
+### 2.6 APK de Android (2026-11-17)
+- **Publicada:** https://github.com/newolad-sys/RodApp_Hibrido/releases/download/v1.0/RodApp.apk
+  (Release `v1.0`, APK *debug* de 6 MB). Instalada y probada en un celular.
+- Compatible con Android 5.1 a 14 (`minSdkVersion` 22, `targetSdkVersion` 34), así que
+  cubre el requisito de funcionar en **Android 12** (API 31) sin cambios.
+- **Gradle subido de 8.2.1 a 8.9** (`android/gradle/wrapper/gradle-wrapper.properties`):
+  8.2.1 solo corre con Java ≤ 19 y en este equipo hay Java 25 (sistema) y 21
+  (Android Studio). AGP sigue en 8.2.1.
+- Comandos: ver `README.md` § 5.5. Claves: `JAVA_HOME` apuntando a
+  `C:\Program Files\Android\Android Studio\jbr` y `ANDROID_HOME` a
+  `%LOCALAPPDATA%\Android\Sdk`; luego `.\gradlew.bat assembleDebug` dentro de `android/`.
+- `npx cap sync` reescribe `capacitor.build.gradle` y `capacitor.settings.gradle` solo con
+  cambios de fin de línea: descartarlos con `git restore`.
+- Para una versión nueva: subir `versionCode`/`versionName` en `android/app/build.gradle`,
+  generar la APK y crear otro Release (`v1.1`, …).
+
+### 2.7 Figma y mockups
 - Archivo `RodApp Híbrido — Mockups`:
   https://www.figma.com/design/qJRAjknoNxqzfxprOmTeJI (7 frames + prototipo).
 - `mockups/`: `VISTAS.md` (inventario de ~50 vistas), exportaciones PDF/PNG de
@@ -168,8 +184,8 @@ de redirección `https://smkhwldylnztluitsciz.supabase.co/auth/v1/callback`.
 2. **PlacApi:** decidir si se compran créditos o se deja `PLACAPI_MODE=mock`.
 
 ### 3.2 Para más adelante
-- **Android:** la carpeta `android/` ya existe (Cristian). Falta probar en
-  dispositivo el login con Google y el enlace de recuperar contraseña.
+- **Android:** APK publicada (§2.6). Falta confirmar en el celular el login con Google
+  y el enlace de recuperar contraseña (dependen del deep link `com.rodapp.hibrido://`).
 - **iOS:** no generado (`npx cap add ios`, requiere macOS).
 - **Producción web:** al publicar, agregar su URL en Supabase (Site URL y
   Redirect URLs) y en Google Cloud; activar la confirmación de correo y
