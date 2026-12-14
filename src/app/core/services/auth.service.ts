@@ -9,6 +9,13 @@ import { SupabaseService } from './supabase.service';
 import { Perfil, RegistroPayload, SesionActual } from '../models/models';
 
 /**
+ * Tope de espera del arranque. Si Supabase no responde (sin red, servidor
+ * caido, refresco de token que reintenta hasta 30 s) la app se muestra igual,
+ * sin sesion, en vez de quedarse en blanco.
+ */
+export const INIT_TIMEOUT_MS = 8000;
+
+/**
  * Servicio de autenticacion de RodApp.
  *
  * Centraliza TODO lo relacionado con la identidad del usuario:
@@ -41,8 +48,22 @@ export class AuthService {
    * admin no dio motivo; null si no hay aviso).
    */
   private readonly _avisoSuspension = signal<string | null>(null);
-  /** Carga de perfil en curso (para `esperarPerfil`). */
-  private perfilEnCurso: Promise<void> = Promise.resolve();
+  /**
+   * Carga de perfil en curso o terminada (para `esperarPerfil`). Resuelve
+   * `false` si el perfil resulto suspendido y se cerro la sesion.
+   */
+  private perfilEnCurso: Promise<boolean> = Promise.resolve(true);
+  /**
+   * Usuario cuyo perfil ya se pidio. Evita repetir la consulta cuando la misma
+   * sesion llega por varios caminos (INITIAL_SESSION, `getSession()` en
+   * `init()`, `loginWithEmail()` tras SIGNED_IN).
+   */
+  private perfilPedidoPara: string | null = null;
+  /** true mientras hay una consulta de perfil en vuelo (nunca se lanzan dos a la vez). */
+  private perfilEnVuelo = false;
+  /** Se resuelve una sola vez, cuando `init()` termina (bien, con error o por tope). */
+  private resolverInicio!: () => void;
+  private readonly inicio = new Promise<void>((resolve) => (this.resolverInicio = resolve));
   /**
    * true desde que Supabase canjea un enlace de "recuperar contrasena"
    * (evento PASSWORD_RECOVERY) hasta que el usuario fija la nueva clave.
@@ -77,48 +98,55 @@ export class AuthService {
   /**
    * Inicializa el estado de sesion. Se llama una sola vez al arrancar la app
    * (ver el proveedor `APP_INITIALIZER` en app.config.ts).
+   *
+   * Nunca rechaza: si Supabase falla o tarda mas de `INIT_TIMEOUT_MS`, la app
+   * arranca sin sesion (los guards llevan a /login) en lugar de quedar en blanco.
    */
   async init(): Promise<void> {
-    // 1. Suscripcion a cambios (login, logout, refresh de token, OAuth...).
-    //    Va ANTES de leer la sesion: si la URL trae un `?code=` de un enlace de
-    //    recuperacion, el SDK lo canjea al arrancar y emite PASSWORD_RECOVERY
-    //    una sola vez; suscribirse despues hacia que ese evento se perdiera.
-    this.supabase.client.auth.onAuthStateChange((event: AuthChangeEvent, session) => {
-      if (event === 'PASSWORD_RECOVERY') this._enRecuperacion.set(true);
-      if (event === 'SIGNED_OUT') this._enRecuperacion.set(false);
-      this._session.set(session);
-      if (session) {
-        this.perfilEnCurso = this.cargarPerfil(session);
-      } else {
-        this._perfil.set(null);
+    try {
+      // 1. Suscripcion a cambios (login, logout, refresh de token, OAuth...).
+      //    Va ANTES de leer la sesion: si la URL trae un `?code=` de un enlace de
+      //    recuperacion, el SDK lo canjea al arrancar y emite PASSWORD_RECOVERY
+      //    una sola vez; suscribirse despues hacia que ese evento se perdiera.
+      this.supabase.client.auth.onAuthStateChange((event: AuthChangeEvent, session) => {
+        if (event === 'PASSWORD_RECOVERY') this._enRecuperacion.set(true);
+        if (event === 'SIGNED_OUT') this._enRecuperacion.set(false);
+        // TOKEN_REFRESHED (cada hora) y SIGNED_IN (tambien al volver a la
+        // pestana) revalidan el perfil: asi se detecta una cuenta suspendida
+        // mientras esta en uso. Los demas eventos reutilizan la carga hecha.
+        this.aplicarSesion(session, event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN');
+      });
+
+      // 2. Sesion ya persistida (usuario que vuelve a abrir la app), con tope.
+      let tope: ReturnType<typeof setTimeout> | undefined;
+      const seAgotoElTiempo = await Promise.race([
+        this.restaurarSesion().then(() => false),
+        new Promise<boolean>((resolve) => (tope = setTimeout(() => resolve(true), INIT_TIMEOUT_MS))),
+      ]);
+      clearTimeout(tope);
+      if (seAgotoElTiempo) {
+        console.warn(`[AuthService] Supabase no respondio en ${INIT_TIMEOUT_MS} ms; se arranca sin sesion.`);
       }
-    });
-
-    // 2. Sesion ya persistida (usuario que vuelve a abrir la app).
-    const { data } = await this.supabase.client.auth.getSession();
-    this._session.set(data.session);
-    if (data.session) {
-      this.perfilEnCurso = this.cargarPerfil(data.session);
-      await this.perfilEnCurso;
+    } catch (error) {
+      console.error('[AuthService] Fallo al iniciar la sesion; se arranca sin sesion.', error);
+    } finally {
+      this._ready.set(true);
+      this.resolverInicio();
     }
+  }
 
-    this._ready.set(true);
+  /**
+   * Resuelve cuando `init()` termino. Los guards la usan: es una sola promesa
+   * compartida, asi que despues del arranque no esperan nada.
+   */
+  esperarInicio(): Promise<void> {
+    return this.inicio;
   }
 
   /** Resuelve cuando la sesion inicial y el perfil del usuario ya estan cargados. */
   async esperarPerfil(): Promise<void> {
-    if (!this._ready()) {
-      await new Promise<void>((resolve) => {
-        const inicio = Date.now();
-        const id = setInterval(() => {
-          if (this._ready() || Date.now() - inicio > 5000) {
-            clearInterval(id);
-            resolve();
-          }
-        }, 50);
-      });
-    }
-    await this.perfilEnCurso.catch(() => undefined);
+    await this.inicio;
+    await this.perfilEnCurso;
   }
 
   /** Lee y limpia el aviso de cuenta suspendida (lo muestra el login una vez). */
@@ -178,12 +206,13 @@ export class AuthService {
     });
     if (error) throw error;
 
-    // Una cuenta suspendida por un admin no puede entrar aunque la clave sea correcta.
-    const { data: perfil } = await this.supabase.getPerfil(data.user.id);
-    if ((perfil as Perfil | null)?.suspendido) {
-      await this.cerrarPorSuspension(perfil as Perfil, false);
-      throw new Error('cuenta_suspendida');
-    }
+    // Una cuenta suspendida por un admin no puede entrar aunque la clave sea
+    // correcta. Se reutiliza la carga de perfil que ya disparo el evento
+    // SIGNED_IN (misma promesa): no se consulta la tabla `users` dos veces.
+    // `aplicarSesion` es idempotente; cubre el caso de que el evento no llegue.
+    this.aplicarSesion(data.session);
+    const permitido = await this.perfilEnCurso;
+    if (!permitido) throw new Error('cuenta_suspendida');
     // `onAuthStateChange` actualiza los signals automaticamente.
   }
 
@@ -297,55 +326,128 @@ export class AuthService {
   async logout(): Promise<void> {
     const { error } = await this.supabase.client.auth.signOut();
     if (error) throw error;
-    this._session.set(null);
-    this._perfil.set(null);
+    this.aplicarSesion(null);
   }
 
   /* ============================ Internos ========================== */
 
-  /** Carga (o crea si falta) la fila de perfil del usuario en la tabla `users`. */
-  private async cargarPerfil(session: Session): Promise<void> {
+  /**
+   * Lee la sesion persistida al arrancar. Errores y fallos de red se registran
+   * y se tratan como "sin sesion"; nunca se propagan a `init()`.
+   */
+  private async restaurarSesion(): Promise<void> {
+    try {
+      const { data, error } = await this.supabase.client.auth.getSession();
+      if (error) throw error;
+      // Si llega tarde (ya se agoto el tope), manda `onAuthStateChange`.
+      if (this._ready()) return;
+      this.aplicarSesion(data.session);
+      if (data.session) await this.perfilEnCurso;
+    } catch (error) {
+      console.error('[AuthService] No se pudo restaurar la sesion:', error);
+    }
+  }
+
+  /**
+   * Unico punto que actualiza la sesion local y dispara (o limpia) el perfil.
+   * @param revalidar true para volver a pedir el perfil aunque ya se tenga
+   *   (si no hay otra consulta en vuelo).
+   */
+  private aplicarSesion(session: Session | null, revalidar = false): void {
+    this._session.set(session);
+    if (session) {
+      void this.asegurarPerfil(session, revalidar);
+    } else {
+      this.perfilPedidoPara = null;
+      this.perfilEnVuelo = false;
+      this.perfilEnCurso = Promise.resolve(true);
+      this._perfil.set(null);
+    }
+  }
+
+  /**
+   * Pide el perfil sin duplicar consultas: si ya se pidio para ese usuario
+   * devuelve la misma promesa, salvo que `revalidar` sea true y no haya otra
+   * en vuelo. Si la carga falla, se olvida el id para reintentar con el
+   * siguiente evento de sesion.
+   * @returns false si la cuenta esta suspendida (y ya se cerro la sesion).
+   */
+  private asegurarPerfil(session: Session, revalidar = false): Promise<boolean> {
+    const userId = session.user.id;
+    if (this.perfilPedidoPara === userId && (!revalidar || this.perfilEnVuelo)) {
+      return this.perfilEnCurso;
+    }
+
+    this.perfilPedidoPara = userId;
+    this.perfilEnVuelo = true;
+    const carga = this.cargarPerfil(session)
+      .catch((error) => {
+        console.error('[AuthService] No se pudo cargar el perfil:', error);
+        if (this.perfilPedidoPara === userId) this.perfilPedidoPara = null;
+        return true;
+      })
+      .finally(() => {
+        if (this.perfilEnCurso === carga) this.perfilEnVuelo = false;
+      });
+    this.perfilEnCurso = carga;
+    return carga;
+  }
+
+  /**
+   * Carga (o crea si falta) la fila de perfil del usuario en la tabla `users`.
+   * @returns false si el perfil esta suspendido.
+   */
+  private async cargarPerfil(session: Session): Promise<boolean> {
     const { data, error } = await this.supabase.getPerfil(session.user.id);
+
+    // La sesion cambio mientras llegaba la respuesta (logout u otro usuario):
+    // no se pisa el perfil del estado actual.
+    if (this._session()?.user.id !== session.user.id) return true;
 
     if (data) {
       if ((data as Perfil).suspendido) {
         await this.cerrarPorSuspension(data as Perfil, this._ready());
-        return;
+        return false;
       }
       this._perfil.set(data as Perfil);
-      return;
+      return true;
     }
 
+    // Error real (red, RLS, servidor): se propaga para poder reintentar.
+    if (error && error.code !== 'PGRST116' /* no rows */) throw error;
+
     // No existe fila de perfil (p. ej. primer login con Google) -> la creamos.
-    if (error?.code === 'PGRST116' /* no rows */) {
-      const meta: Record<string, unknown> = session.user.user_metadata ?? {};
-      const nombreCompleto = ((meta['full_name'] ?? meta['name'] ?? '') as string).trim();
-      const [name, ...rest] = nombreCompleto.split(' ');
-      const nuevo: Perfil = {
-        id: session.user.id,
-        name: name || session.user.email?.split('@')[0] || 'Motero',
-        lastname: rest.join(' ') || null,
-        correo: session.user.email ?? null,
-        avatar_url: (meta['avatar_url'] as string) ?? null,
-        rol: 'user',
-      };
-      const { data: creado } = await this.supabase.upsertPerfil(nuevo);
-      this._perfil.set((creado as Perfil) ?? nuevo);
-    }
+    const meta: Record<string, unknown> = session.user.user_metadata ?? {};
+    const nombreCompleto = ((meta['full_name'] ?? meta['name'] ?? '') as string).trim();
+    const [name, ...rest] = nombreCompleto.split(' ');
+    const nuevo: Perfil = {
+      id: session.user.id,
+      name: name || session.user.email?.split('@')[0] || 'Motero',
+      lastname: rest.join(' ') || null,
+      correo: session.user.email ?? null,
+      avatar_url: (meta['avatar_url'] as string) ?? null,
+      rol: 'user',
+    };
+    const { data: creado } = await this.supabase.upsertPerfil(nuevo);
+    this._perfil.set((creado as Perfil) ?? nuevo);
+    return true;
   }
 
   /**
    * Saca de la app a un usuario suspendido: cierra la sesion local y deja un
    * aviso para el login. `navegar` es false durante el arranque (los guards
-   * ya lo mandan a /login) y en el login con correo (la pagina muestra el error).
+   * ya lo mandan a /login). En el login con correo la pagina ya esta en
+   * /login, asi que navegar no cambia de vista y la pagina muestra el error.
    */
   private async cerrarPorSuspension(perfil: Perfil, navegar: boolean): Promise<void> {
     this._avisoSuspension.set(perfil.suspendido_motivo ?? '');
     await this.supabase.client.auth.signOut({ scope: 'local' }).catch(() => undefined);
-    this._session.set(null);
-    this._perfil.set(null);
+    this.aplicarSesion(null);
     if (navegar) {
-      await this.router.navigateByUrl('/login', { replaceUrl: true });
+      // Un fallo de navegacion no debe ocultar que la cuenta esta suspendida.
+      await this.router
+        .navigateByUrl('/login', { replaceUrl: true })
+        .catch((error) => console.error('[AuthService] No se pudo volver a /login:', error));
     }
   }
 

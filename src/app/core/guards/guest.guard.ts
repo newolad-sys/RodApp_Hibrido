@@ -11,17 +11,6 @@ export const guestGuard: CanActivateFn = async (): Promise<boolean | UrlTree> =>
   const auth = inject(AuthService);
   const router = inject(Router);
 
-  if (!auth.isReady()) {
-    await new Promise<void>((resolve) => {
-      const inicio = Date.now();
-      const id = setInterval(() => {
-        if (auth.isReady() || Date.now() - inicio > 5000) {
-          clearInterval(id);
-          resolve();
-        }
-      }, 50);
-    });
-  }
-
+  await auth.esperarInicio();
   return auth.isAuthenticated() ? router.createUrlTree(['/app/inicio']) : true;
 };
